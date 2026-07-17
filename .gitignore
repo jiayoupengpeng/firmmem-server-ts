@@ -1,0 +1,37 @@
+# dependencies
+node_modules/
+
+# build artifacts
+dist/
+build/
+
+# local test databases (Hermes uses %LOCALAPPDATA%/hermes/memories/)
+memories/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# logs
+*.log
+npm-debug.log*
+
+# temp files
+*.tmp
+*.bak
+*.swp
+*.swo
+*~
+
+# OS hides
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# packaging
+*.exe
+*.zip
+*.tar.gz
+
+# test scripts
+test_*
