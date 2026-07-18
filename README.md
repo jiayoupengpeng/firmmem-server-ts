@@ -30,39 +30,51 @@ node index.js
 
 ### 模式 B：Windows EXE 打包分发
 
-```bash
-# 一键打包命令
-npx esbuild index.js --bundle --platform=node --format=esm --outfile=dist/bundle.mjs --external:sql.js
-npx pkg --no-bytecode dist/bundle.mjs --targets node18-win-x64 --output firmmem-mcp.exe
+**一键打包命令（CMD）：**
 
-# 将 sql-wasm.wasm 复制到 exe 同目录
-copy node_modules\sql.js\dist\sql-wasm.wasm .
+```batch
+cd C:\XXXXXX\firmmem-server-ts
 
-# 分发：firmmem-mcp.exe + sql-wasm.wasm 两个文件
+:: 1. 生成打包bundle
+npx esbuild index.js --bundle --platform=node --format=cjs --outfile=dist/bundle.cjs
+
+:: 2. 编译Windows exe
+npx pkg --no-bytecode --public dist/bundle.cjs --targets node18-win-x64 --output C:\Tools\HermesMCP\firmmem-wasm-mcp.exe
+
+:: 3. 复制配套wasm文件到exe同目录
+copy node_modules\sql.js\dist\sql-wasm.wasm C:\Tools\HermesMCP\
+
+:: 4. 跳转exe目录，可直接启动测试
+cd C:\Tools\HermesMCP
+echo 打包完成，当前目录文件清单：
+dir
 ```
 
-> **已知限制**：exe 运行时需要同目录下的 `sql-wasm.wasm` 文件，无法单文件全内嵌。打包后为双文件分发。
+> **注意**：打包后为双文件分发——`firmmem-wasm-mcp.exe` + `sql-wasm.wasm`（必须放在同目录）。
 
 ## Hermes MCP 配置模板
 
+### EXE 模式
+
 ```yaml
-# Hermes config.yaml 添加以下条目
 mcp_servers:
-  firmmem_ts:
-    command: C:/Tools/HermesMCP/firmmem-mcp.exe
+  firmmem-wasm:
+    command: C:\Tools\HermesMCP\firmmem-wasm-mcp.exe
+    cwd: C:\Tools\HermesMCP
     timeout: 6000
     auto_start: true
     auto_restart: true
 ```
 
-或源码模式：
+### 源码模式
 
 ```yaml
-  firmmem_ts:
-    command: C:/Program Files/nodejs/node.exe
+mcp_servers:
+  firmmem-wasm:
+    command: C:\Program Files\nodejs\node.exe
     args:
-      - C:/Tools/HermesMCP/src/index.js
-    cwd: C:/Tools/HermesMCP/src
+      - C:\Tools\HermesMCP\src\index.js
+    cwd: C:\Tools\HermesMCP\src
     timeout: 6000
     auto_start: true
     auto_restart: true
@@ -70,16 +82,16 @@ mcp_servers:
 
 ## 9 个 MCP 工具
 
-| 工具 | 功能 | 是否修复 |
+| 工具 | 功能 | 修复状态 |
 |------|------|---------|
 | `write_core_fact` | 写入记忆到指定层级 | — |
 | `frm_recall_top` | 六维加权召回，带 score | — |
-| `search_memory` | 模糊检索（无 score） | ✅ 修复：委托 frmRecallTop |
-| `read_recent_memory` | 读取近期记忆 | ✅ 修复：委托 frmRecallTop |
+| `search_memory` | 模糊检索（无 score） | ✅ 委托 frmRecallTop |
+| `read_recent_memory` | 读取近期记忆 | ✅ 委托 frmRecallTop |
 | `update_memory` | 更新指定字段 | — |
 | `delete_memory` | 删除记忆 | — |
 | `memory_decay_all` | 全库遗忘衰减 | — |
-| `archive_low_score_memory` | 低分归档（完整报告） | ✅ 修复：防 UNIQUE 冲突 + 分层报告 |
+| `archive_low_score_memory` | 低分归档（完整分层报告） | ✅ 防 UNIQUE 冲突 + 分层统计 |
 | `get_memory_projection` | 热力投影 | — |
 
 ## 归档功能说明
@@ -125,38 +137,41 @@ score = w_r × recency + w_f × frequency + w_m × magnitude
 
 权重 `w_r`/`w_f`/`w_m`/`w_rel`/`w_s`/`w_risk` 可在每次 `frm_recall_top` 调用时自定义。
 
-## 已知客观限制
+## 已知限制
 
-1. **exe 双文件依赖**：pkg 打包后必须将 `sql-wasm.wasm`（653KB）放置在 exe 同级目录，无法单文件全内嵌。
-2. **四库独立自增 ID**：各层数据库独立自增主键，跨层迁移可能出现 ID 碰撞。长期方案：全局 UUID。
-3. **archive 惰性创建**：archive.db 在首次归档时自动生成，服务启动时不预创建。
-4. **`nul` 残留文件**：Windows 保留文件名冲突可能产生 0B 的 `nul` 文件，属系统行为，不影响运行。
+1. **exe 双文件依赖**：pkg 打包后必须将 `sql-wasm.wasm`（653KB）放置在 exe 同级目录。
+2. **四库独立自增 ID**：各层独立自增主键，跨层迁移可能 ID 碰撞。长期方案：全局 UUID。
+3. **archive 惰性创建**：archive.db 在首次归档时自动生成。
+4. **`nul` 残留文件**：Windows 保留文件名冲突可能产生 0B `nul` 文件，属系统行为，不影响运行。
 
 ## 全功能测试清单
 
-```bash
-# 写入 → timber (锁定) / flash (解锁)
+```json
+// 写入 — timber（锁定）/ flash（解锁）
 write_core_fact(layer=timber, is_locked=true)
-write_core_fact(layer=flash, is_locked=false)
+write_core_fact(layer=flash,  is_locked=false)
 
-# 召回 + 检索
+// 召回 + 检索
 frm_recall_top(keyword, weights)
 search_memory(keyword)
 read_recent_memory(namespace, limit)
 
-# 更新 + 衰减
+// 更新 + 衰减
 update_memory(id, tags)
 memory_decay_all(sessionRound)
 
-# 归档（验证：锁定记录不归档、低分自动迁移、报告结构完整）
+// 归档（验证锁定记录不迁移、低分自动归档、报告结构完整）
 archive_low_score_memory(threshold, sessionRound, weights)
 
-# 删除
+// 删除
 delete_memory(id)
 ```
 
 ## 仓库
 
-- **仓库地址**: https://github.com/jiayoupengpeng/firmmem-server-ts
-- **当前分支**: `feat-sqljs-wasm-release`
-- **基线版本**: `v1.0-stable`（better-sqlite3 版），`feat-sqljs-wasm-release`（sql.js WASM 版）
+| 条目 | 内容 |
+|------|------|
+| 仓库地址 | https://github.com/jiayoupengpeng/firmmem-server-ts |
+| 当前分支 | `feat-sqljs-wasm-release` |
+| 基线版本 | `v1.0-stable`（better-sqlite3 版） |
+| 当前版本 | `feat-sqljs-wasm-release`（sql.js WASM 版） |
