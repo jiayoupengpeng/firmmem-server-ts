@@ -3,16 +3,29 @@ import { dirname } from 'path';
 import initSqlJs from 'sql.js';
 import fs from 'fs';
 import path from 'path';
+import os from 'os';
 
 let __dirname = '.';
 try {
   __dirname = dirname(fileURLToPath(import.meta.url));
-} catch (_) {
-  // fallback for CJS / pkg bundled context
+} catch {
+  // CJS fallback
   __dirname = typeof __dirname_cjs !== 'undefined' ? __dirname_cjs : '.';
 }
 
-const DB_ROOT = path.join(process.env.LOCALAPPDATA || process.cwd(), 'hermes', 'memories');
+/** Cross-platform data root: Windows → %LOCALAPPDATA%, Linux/macOS → $XDG_DATA_HOME or ~/.local/share */
+function getDataRoot() {
+  if (process.env.LOCALAPPDATA) {
+    return path.join(process.env.LOCALAPPDATA, 'hermes', 'memories');
+  }
+  const xdg = process.env.XDG_DATA_HOME;
+  if (xdg) {
+    return path.join(xdg, 'hermes', 'memories');
+  }
+  return path.join(os.homedir(), '.local', 'share', 'hermes', 'memories');
+}
+
+const DB_ROOT = getDataRoot();
 const DB_PATHS = {
   flash: path.join(DB_ROOT, 'flash.db'),
   timber: path.join(DB_ROOT, 'timber.db'),
@@ -98,8 +111,22 @@ async function initAllDB() {
   if (!fs.existsSync(DB_ROOT)) fs.mkdirSync(DB_ROOT, { recursive: true });
   // 固定读取 EXE 自身目录的 wasm，彻底解决 Hermes cwd 偏移报错
   const exeDir = path.dirname(process.execPath);
-  const wasmFullPath = path.join(exeDir, "sql-wasm.wasm");
-  const wasmBuf = fs.readFileSync(wasmFullPath);
+  const wasmCandidates = [
+    path.join(exeDir, 'sql-wasm.wasm'),
+    path.join(__dirname, '..', 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm'),
+    path.join(process.cwd(), 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm'),
+  ];
+  let wasmBuf = null;
+  for (const wasmPath of wasmCandidates) {
+    try {
+      wasmBuf = fs.readFileSync(wasmPath);
+      if (wasmBuf) break;
+    } catch { /* try next */ }
+  }
+  if (!wasmBuf) {
+    console.error('[WASM LOAD FAILED] sql-wasm.wasm not found in any known path');
+    process.exit(1);
+  }
   SQL = await initSqlJs({ wasmBinary: wasmBuf });
 
   for (const [layer, dbPath] of Object.entries(DB_PATHS)) {

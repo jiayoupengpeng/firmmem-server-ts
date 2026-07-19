@@ -172,6 +172,85 @@ delete_memory(id)
 | 条目 | 内容 |
 |------|------|
 | 仓库地址 | https://github.com/jiayoupengpeng/firmmem-server-ts |
-| 当前分支 | `feat-sqljs-wasm-release` |
+| 当前分支 | `main`（已包含 WASM 发行版） |
 | 基线版本 | `v1.0-stable`（better-sqlite3 版） |
-| 当前版本 | `feat-sqljs-wasm-release`（sql.js WASM 版） |
+| 当前版本 | `main`（sql.js WASM 版 + 跨平台支持） |
+
+---
+
+## 跨平台部署
+
+### 目录数据位置
+
+| 平台 | 数据目录 |
+|------|---------|
+| Windows | `%LOCALAPPDATA%\hermes\memories\` |
+| Linux | `~/.local/share/hermes/memories/` （或 `$XDG_DATA_HOME/hermes/memories/`） |
+| macOS | `~/.local/share/hermes/memories/` |
+| Docker | 映射卷 `firmmem-data:/root/.local/share/hermes/memories` |
+
+### Linux 部署（原生 Node.js）
+
+```bash
+# 安装依赖
+npm install
+
+# 启动 MCP 服务
+node index.js
+
+# 测试连接
+echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' | node index.js
+```
+
+### Docker 部署
+
+**构建：**
+```bash
+docker compose build
+```
+
+**启动容器：**
+```bash
+docker compose up -d
+```
+
+**验证 WASM 加载：**
+```bash
+docker compose logs firmmem
+# 预期输出: ls -la 显示 sql-wasm.wasm 文件存在
+```
+
+**测试 MCP 接口：**
+```bash
+# 初始化
+echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' | docker exec -i firmmem-mcp node /app/index.js
+
+# 列出工具
+echo '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' | docker exec -i firmmem-mcp node /app/index.js
+```
+
+**Hermes 配置接入 Docker 版：**
+```yaml
+mcp_servers:
+  firmmem-docker:
+    command: docker exec -i firmmem-mcp node /app/index.js
+    timeout: 6000
+```
+
+**停止：**
+```bash
+docker compose down
+```
+
+### 数据持久化
+
+Docker 部署使用命名卷 `firmmem-data` 持久化记忆数据库：
+```bash
+# 卷位置（Linux）
+/var/lib/docker/volumes/firmmem-server-ts_firmmem-data/_data/
+```
+
+如需备份数据：
+```bash
+docker run --rm -v firmmem-data:/data -v $(pwd):/backup alpine tar czf /backup/firmmem-backup.tar.gz -C /data .
+```

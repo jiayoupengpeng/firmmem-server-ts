@@ -1,0 +1,30 @@
+services:
+  firmmem:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: firmmem-mcp
+    image: firmmem-server:latest
+    # MCP Server 运行在 stdio 模式。
+    # Docker 用法：
+    #   构建: docker compose build
+    #   启动（后台）: docker compose up -d
+    #   连接测试: docker exec -i firmmem-mcp node index.js {"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}
+    #   查看日志: docker compose logs -f
+    #   Hermes 配置示例:
+    #     mcp_servers:
+    #       firmmem-docker:
+    #         command: docker exec -i firmmem-mcp node /app/index.js
+    #         timeout: 6000
+    stdin_open: true   # -i: 保持 stdin 打开，供 MCP JSON-RPC 通信
+    tty: false         # 不分配 TTY，MCP 使用原始 stdio
+    # 保持容器运行，等待 MCP 客户端通过 docker exec 连接
+    command: ["tail", "-f", "/dev/null"]
+    volumes:
+      # 持久化记忆数据库到宿主机
+      - firmmem-data:/root/.local/share/hermes/memories
+    restart: unless-stopped
+
+volumes:
+  firmmem-data:
+    driver: local
