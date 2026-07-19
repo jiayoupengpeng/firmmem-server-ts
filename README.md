@@ -1,212 +1,177 @@
-# FirmMem Server — 四层结构话记忆 MCP 系统
+# FirmMem WASM — 四层结构化记忆 MCP 服务
 
-FirmMem 是一个基于 FRM（Frequency-Recency-Magnitude）六维打分公式的结构化记忆 MCP 服务，为 Hermes Agent 提供持久化、可分层、可衰减、可归档的长期记忆能力。
+基于 **sql.js**（WebAssembly SQLite）的四层分层记忆 MCP 系统，零原生绑定，可打包为单文件 exe。
 
-## 四层库生命周期
+## 四层记忆生命周期
 
 ```
-┌─────────────┐    低分自动归档    ┌─────────────┐
-│  flash.db   │ ────────────────→  │ archive.db  │
-│  (短时记忆)  │                   │  (归档冷库)  │
-└──────┬──────┘                   └─────────────┘
-       │ 频次+召回提升
-       ▼
-┌─────────────┐
-│  timber.db  │
-│  (中频记忆)  │
-└──────┬──────┘
-       │ 稳定性提升
-       ▼
-┌─────────────┐
-│ furnace.db  │
-│  (长期固化)  │
-└─────────────┘
+写入 → flash（短时）→ timber（中频）→ furnace（长固）
+         ↓ 低分自动归档
+      archive（冷库）
 ```
 
-- **flash**：短时/低稳定记忆，默认写入层，易衰减
-- **timber**：中频记忆，经多次召回频次提升后自动留存
-- **furnace**：长期固化层，高稳定/高价值记忆永久驻留
-- **archive**：低分归档冷库，惰性初始化，仅归档工具调用时自动生成
+| 层级 | 职责 | 初始化 |
+|------|------|--------|
+| flash | 短时/低稳定记忆，默认写入层 | 强制 |
+| timber | 中频记忆，频次提升后自动留存 | 强制 |
+| furnace | 长期固化，高价值记忆永久驻留 | 强制 |
+| archive | 低分归档冷库 | 惰性（首次归档时自动创建） |
+
+## 两套运行模式
+
+### 模式 A：源码开发运行
+
+```bash
+git clone https://github.com/jiayoupengpeng/firmmem-server-ts.git
+cd firmmem-server-ts
+npm install
+node index.js
+```
+
+### 模式 B：Windows EXE 打包分发
+
+**一键打包命令（CMD）：**
+
+```batch
+cd C:\XXXXXX\firmmem-server-ts
+
+:: 1. 生成打包bundle
+npx esbuild index.js --bundle --platform=node --format=cjs --outfile=dist/bundle.cjs
+
+:: 2. 编译Windows exe
+npx pkg --no-bytecode --public dist/bundle.cjs --targets node18-win-x64 --output C:\Tools\HermesMCP\firmmem-wasm-mcp.exe
+
+:: 3. 复制配套wasm文件到exe同目录
+copy node_modules\sql.js\dist\sql-wasm.wasm C:\Tools\HermesMCP\
+
+:: 4. 跳转exe目录，可直接启动测试
+cd C:\Tools\HermesMCP
+echo 打包完成，当前目录文件清单：
+dir
+```
+
+> **注意**：打包后为双文件分发——`firmmem-wasm-mcp.exe` + `sql-wasm.wasm`（必须放在同目录）。
+
+## Hermes MCP 配置模板
+
+### EXE 模式
+
+```yaml
+mcp_servers:
+  firmmem-wasm:
+    command: C:\Tools\HermesMCP\firmmem-wasm-mcp.exe
+    cwd: C:\Tools\HermesMCP
+    timeout: 6000
+    auto_start: true
+    auto_restart: true
+```
+
+### 源码模式
+
+```yaml
+mcp_servers:
+  firmmem-wasm:
+    command: C:\Program Files\nodejs\node.exe
+    args:
+      - C:\Tools\HermesMCP\src\index.js
+    cwd: C:\Tools\HermesMCP\src
+    timeout: 6000
+    auto_start: true
+    auto_restart: true
+```
+
+## 9 个 MCP 工具
+
+| 工具 | 功能 | 修复状态 |
+|------|------|---------|
+| `write_core_fact` | 写入记忆到指定层级 | — |
+| `frm_recall_top` | 六维加权召回，带 score | — |
+| `search_memory` | 模糊检索（无 score） | ✅ 委托 frmRecallTop |
+| `read_recent_memory` | 读取近期记忆 | ✅ 委托 frmRecallTop |
+| `update_memory` | 更新指定字段 | — |
+| `delete_memory` | 删除记忆 | — |
+| `memory_decay_all` | 全库遗忘衰减 | — |
+| `archive_low_score_memory` | 低分归档（完整分层报告） | ✅ 防 UNIQUE 冲突 + 分层统计 |
+| `get_memory_projection` | 热力投影 | — |
+
+## 归档功能说明
+
+调用 `archive_low_score_memory` 返回完整报告：
+
+```json
+{
+  "threshold": 5,
+  "sessionRound": 120,
+  "totalScanned": 3,
+  "totalMoved": 1,
+  "layers": {
+    "flash":  { "scanned": 2, "moved": 1 },
+    "timber": { "scanned": 1, "moved": 0 }
+  },
+  "movedList": [
+    {
+      "id": 2,
+      "fromLayer": "flash",
+      "namespace": "wasm_test",
+      "preview": "2026-07-18 FirmMem WASM正式版打包完成..."
+    }
+  ]
+}
+```
+
+| 字段 | 说明 |
+|------|------|
+| threshold | 归档阈值 |
+| sessionRound | 计算轮次 |
+| totalScanned | 总扫描条数（仅解锁记录） |
+| totalMoved | 总迁移条数 |
+| layers.flash/timber | 每层扫描/迁移明细 |
+| movedList[] | 归档条目明细（id、原层级、命名空间、文本预览） |
 
 ## FRM 打分公式
-
-每条记忆的 `score` 由六维加权公式计算：
 
 ```
 score = w_r × recency + w_f × frequency + w_m × magnitude
         + w_rel × relevance + w_s × stability - w_risk × risk_score
 ```
 
-其中：
+权重 `w_r`/`w_f`/`w_m`/`w_rel`/`w_s`/`w_risk` 可在每次 `frm_recall_top` 调用时自定义。
 
-| 维度 | 符号 | 说明 | 默认权重(搜索) | 默认权重(召回) |
-|------|------|------|---------------|---------------|
-| 新鲜度 | recency | `max(0, 1 - (nowRound - createdRound) × 0.08)` | 0.5 | 1.2 |
-| 频次 | frequency | 被召回命中的累加次数 | 0.5 | 0.9 |
-| 基础价值 | magnitude | 写入时指定的内容重要性权重 (0.1~3.0) | 1.0 | 2.0 |
-| 关联度 | relevance | 标签数量 × 0.5 | 0.3 | 1.1 |
-| 稳定性 | stability | 0=未验证, 1=闭环确认 | 0.3 | 1.5 |
-| 风险分 | risk_score | 高危操作扣分基数 | 0 | 3.0 |
+## 已知限制
 
-### 权重 K 值自定义
+1. **exe 双文件依赖**：pkg 打包后必须将 `sql-wasm.wasm`（653KB）放置在 exe 同级目录。
+2. **四库独立自增 ID**：各层独立自增主键，跨层迁移可能 ID 碰撞。长期方案：全局 UUID。
+3. **archive 惰性创建**：archive.db 在首次归档时自动生成。
+4. **`nul` 残留文件**：Windows 保留文件名冲突可能产生 0B `nul` 文件，属系统行为，不影响运行。
 
-`frm_recall_top` 工具接受 `w_r`/`w_f`/`w_m`/`w_rel`/`w_s`/`w_risk` 六个权重参数，可在每次调用时按场景动态调整。
-
-## 9 个 MCP 工具
-
-### 1. `write_core_fact` — 写入记忆
+## 全功能测试清单
 
 ```json
-{
-  "fact_text": "记忆内容（必填）",
-  "summary": "简短摘要",
-  "tags": "逗号,分隔,标签",
-  "namespace": "命名空间（默认 default）",
-  "is_locked": false,
-  "created_round": 10,
-  "magnitude": 2.0,
-  "stability": 0,
-  "risk_score": 0,
-  "layer": "flash"
-}
+// 写入 — timber（锁定）/ flash（解锁）
+write_core_fact(layer=timber, is_locked=true)
+write_core_fact(layer=flash,  is_locked=false)
+
+// 召回 + 检索
+frm_recall_top(keyword, weights)
+search_memory(keyword)
+read_recent_memory(namespace, limit)
+
+// 更新 + 衰减
+update_memory(id, tags)
+memory_decay_all(sessionRound)
+
+// 归档（验证锁定记录不迁移、低分自动归档、报告结构完整）
+archive_low_score_memory(threshold, sessionRound, weights)
+
+// 删除
+delete_memory(id)
 ```
 
-**返回**: `{"success": true}`
+## 仓库
 
----
-
-### 2. `frm_recall_top` — 六维加权召回
-
-```json
-{
-  "keyword": "检索关键词",
-  "session_round": 50,
-  "limit": 10,
-  "namespace": "命名空间（可选，默认全局检索）",
-  "w_r": 1.2, "w_f": 0.9, "w_m": 2.0,
-  "w_rel": 1.1, "w_s": 1.5, "w_risk": 3.0
-}
-```
-
-**返回**: `[{id, fact_text, summary, tags, namespace, frequency, magnitude, stability, score, ...}]`
-
----
-
-### 3. `search_memory` — 模糊检索
-
-```json
-{ "keyword": "搜索关键词" }
-```
-
-**返回**: 匹配记录数组（无 `score` 字段），如 `[{id, fact_text, ...}]`
-
----
-
-### 4. `read_recent_memory` — 读取近期记忆
-
-```json
-{ "namespace": "命名空间", "limit": 10 }
-```
-
-**返回**: 最近创建的记录数组（无 `score` 字段）
-
----
-
-### 5. `update_memory` — 更新记忆字段
-
-```json
-{ "id": 1, "tags": "新标签", "summary": "新摘要" }
-```
-
-**返回**: `{"success": true}`
-
----
-
-### 6. `delete_memory` — 删除记忆
-
-```json
-{ "id": 1 }
-```
-
-**返回**: `{"success": true, "deleted_rows": 1}`
-
----
-
-### 7. `memory_decay_all` — 全库遗忘衰减
-
-```json
-{ "session_round": 50, "decay_rate": 0.08 }
-```
-
-**返回**: `{"flash": 1, "timber": 1}`（衰减的层计数）
-
----
-
-### 8. `archive_low_score_memory` — 低分归档
-
-```json
-{
-  "threshold": 10,
-  "session_round": 50,
-  "w_r": 0.5, "w_f": 0.5, "w_m": 0.5,
-  "w_rel": 0.5, "w_s": 0.5, "w_risk": 0
-}
-```
-
-**返回**: `{"moved": 3}`（迁移至 archive 的记录数）
-
----
-
-### 9. `get_memory_projection` — 热力投影
-
-```json
-{}
-```
-
-**返回**: `[{x: created_round, y: magnitude, layer: "timber", id: 1}]`
-
-## 部署固化方案
-
-### 方案 A：NPM 私有包分发
-
-```bash
-# 登录私有仓库
-npm login --registry=https://your-private-registry
-# 发布
-npm publish
-```
-
-### 方案 B：pkg 打包独立 exe
-
-```bash
-# 全局安装 pkg（需要 Node >= 16）
-npm install -g pkg
-
-# 打包为 Windows 单文件
-npx pkg index.js --targets node18-win-x64 --output firmmem-mcp.exe
-
-# 验证：直接运行
-./firmmem-mcp.exe
-```
-
-pkg 打包后无需安装 Node.js / npm，单文件直接部署到任意 Windows 环境。
-
-## 系统强制边界约束
-
-1. **USER.md / MEMORY.md 为只读快照**：Hermes 定时将记忆导出为 Markdown 格式的静态快照，仅用于人工查阅和备份。**禁止解析 MD 文本反向写入数据库**。
-
-2. **MCP 工具为唯一操作入口**：所有记忆的新增、更新、频次统计、动态打分、自动衰减归档，仅通过 9 个 MCP 工具执行，**禁止直接读写 SQLite 文件**。
-
-3. **Headroom 完全解耦**：Headroom 仅处理会话对话压缩和源码语义检索，与四层业务记忆互不读写，各司其职。
-
-## 已知设计取舍
-
-- **四库各自独立自增 ID**：当前 flash/timber/furnace 各自维护自增主键，archive 独立。短期可行，但跨库迁移可能产生 ID 冲突。
-- **长期优化方向**：切换为全局 UUID（如 `uuid_v7`）替代自增 ID，消除所有跨库 ID 冲突场景。
-- **archive 惰性初始化**：archive.db 在首次调用归档工具时自动创建，服务启动时不做强制初始化。
-
-## 仓库信息
-
-- **仓库地址**: https://github.com/jiayoupengpeng/firmmem-server-ts
-- **当前稳定版本**: `v1.0-stable`
-- **迭代规范**: 所有修改以 main 分支 `v1.0-stable` 为基线，新建 feature 分支测试，全量复测 9 个 MCP 工具后方可合并。
+| 条目 | 内容 |
+|------|------|
+| 仓库地址 | https://github.com/jiayoupengpeng/firmmem-server-ts |
+| 当前分支 | `feat-sqljs-wasm-release` |
+| 基线版本 | `v1.0-stable`（better-sqlite3 版） |
+| 当前版本 | `feat-sqljs-wasm-release`（sql.js WASM 版） |
